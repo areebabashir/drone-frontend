@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls, Line } from '@react-three/drei';
 import * as THREE from 'three';
@@ -68,6 +68,9 @@ function modeColor(mode) {
 }
 
 function tileUrl(style, z, x, y) {
+  if (style === 'street') {
+    return `https://a.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`;
+  }
   if (style === 'tactical') {
     return `https://a.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png`;
   }
@@ -76,9 +79,9 @@ function tileUrl(style, z, x, y) {
 }
 
 function drawBaseGrid(ctx, size) {
-  ctx.fillStyle = '#0c1b2a';
+  ctx.fillStyle = '#142a40';
   ctx.fillRect(0, 0, size, size);
-  ctx.strokeStyle = 'rgba(49, 201, 255, 0.14)';
+  ctx.strokeStyle = 'rgba(72, 210, 255, 0.22)';
   ctx.lineWidth = 1;
   const step = size / 16;
   for (let i = 0; i <= 16; i++) {
@@ -95,12 +98,8 @@ function drawBaseGrid(ctx, size) {
 }
 
 function drawTacticalOverlay(ctx, size, style) {
-  // Subtle tactical tint & grid lines over real satellite map so cyan drone & trails pop
-  if (style === 'satellite') {
-    ctx.fillStyle = 'rgba(6, 18, 32, 0.24)';
-    ctx.fillRect(0, 0, size, size);
-  }
-  ctx.strokeStyle = style === 'satellite' ? 'rgba(60, 210, 255, 0.16)' : 'rgba(60, 210, 255, 0.12)';
+  // Subtle grid lines over the real map without darkening satellite photography
+  ctx.strokeStyle = style === 'street' ? 'rgba(15, 65, 110, 0.14)' : 'rgba(65, 215, 255, 0.14)';
   ctx.lineWidth = 1;
   const step = size / 12;
   for (let i = 1; i < 12; i++) {
@@ -117,22 +116,30 @@ function drawTacticalOverlay(ctx, size, style) {
 }
 
 function RealMapGround({ mapStyle }) {
-  const [texture, setTexture] = useState(null);
+  const { canvas, texture } = useMemo(() => {
+    const size = GRID_TILES * TILE_PX;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+    drawBaseGrid(ctx, size);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return { canvas: c, texture: tex };
+  }, []);
+
+  useEffect(() => () => texture.dispose(), [texture]);
 
   useEffect(() => {
     let cancelled = false;
     const size = GRID_TILES * TILE_PX;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
     const ctx = canvas.getContext('2d');
     drawBaseGrid(ctx, size);
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 8;
-    tex.needsUpdate = true;
-    setTexture(tex);
+    texture.needsUpdate = true;
 
     const half = Math.floor(GRID_TILES / 2);
     const tiles = [];
@@ -143,7 +150,6 @@ function RealMapGround({ mapStyle }) {
     }
 
     const loaded = new Array(tiles.length).fill(null);
-    let done = 0;
 
     const repaint = () => {
       if (cancelled) return;
@@ -155,7 +161,7 @@ function RealMapGround({ mapStyle }) {
         }
       });
       drawTacticalOverlay(ctx, size, mapStyle);
-      tex.needsUpdate = true;
+      texture.needsUpdate = true;
     };
 
     tiles.forEach((t, idx) => {
@@ -163,41 +169,33 @@ function RealMapGround({ mapStyle }) {
       img.crossOrigin = 'anonymous';
       img.onload = () => {
         loaded[idx] = img;
-        done++;
         repaint();
       };
       img.onerror = () => {
-        done++;
-        if (done === tiles.length) repaint();
+        repaint();
       };
       img.src = tileUrl(mapStyle, MAP_ZOOM, t.tx, t.ty);
     });
 
     return () => {
       cancelled = true;
-      tex.dispose();
     };
-  }, [mapStyle]);
+  }, [mapStyle, canvas, texture]);
 
   return (
     <group>
-      {/* Real stitched satellite / tactical street map plane */}
+      {/* Real stitched satellite / street / tactical map plane — unlit so map colors stay crisp & bright */}
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
         position={[MAP_OFFSET_X, -0.02, MAP_OFFSET_Z]}
-        receiveShadow
       >
         <planeGeometry args={[MAP_WORLD_SIZE, MAP_WORLD_SIZE]} />
-        {texture ? (
-          <meshStandardMaterial map={texture} roughness={0.92} metalness={0.05} />
-        ) : (
-          <meshStandardMaterial color="#0c1b2a" roughness={0.95} />
-        )}
+        <meshBasicMaterial map={texture} toneMapped={false} />
       </mesh>
-      {/* Soft shadow receiver */}
+      {/* Soft shadow receiver for the drone's real shadow on the map */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.005, 0]} receiveShadow>
         <planeGeometry args={[MAP_WORLD_SIZE, MAP_WORLD_SIZE]} />
-        <shadowMaterial transparent opacity={0.38} />
+        <shadowMaterial transparent opacity={0.42} />
       </mesh>
     </group>
   );
@@ -590,9 +588,9 @@ export default function Drone({ data, history = [], mapStyle = 'satellite', came
   const active = (data?.motorPWM || []).some((n) => n > 0);
 
   return (
-    <Canvas shadows camera={{ position: [8.5, 9.5, 11.5], fov: 44 }} dpr={[1, 1.75]}>
-      <color attach="background" args={['#081423']} />
-      <fog attach="fog" args={['#081423', 28, 62]} />
+    <Canvas shadows camera={{ position: [7.5, 8.5, 9.5], fov: 45 }} dpr={[1, 1.75]}>
+      <color attach="background" args={['#0d1f35']} />
+      <fog attach="fog" args={['#0d1f35', 38, 75]} />
       <ambientLight intensity={1.35} />
       <directionalLight
         position={[12, 18, 10]}
